@@ -1,165 +1,385 @@
-name: Sonic X Shadow Generations - IPA (both games, No-BC + fixes)
+name: "Inazuma Eleven: Victory Road (EXPERIMENTAL) — untested, may not boot"
+
+# EXPERIMENTAL. This title has never been built in this fork and has no profile in it.
+# The dump is packed with a provisional profile generated from the dump by the builder.
+# Expect anything from a clean boot to a black screen / early crash. It is a Level-5
+# engine title (like Yo-kai Watch 4 / Yo-kai Academy Y), which is a good sign, but nothing
+# is verified here. Online/local play is not wired up; ask if you want it once it boots.
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-env:
-  GAME_NAME: Sonic_Shadow_Generations
+    inputs:
+      drive_folder_id:
+        description: "Drive folder with the Inazuma Eleven: Victory Road 7.0.0 dump (NSZ)"
+        required: true
+                default: "14-xa5W-APMFycEoBFfedFwbQjcuXG8p8"
+      output_folder_id:
+        description: "Drive folder ID for the finished IPA (empty = same folder as the game files)"
+        required: false
+        default: ""
+      shader_capture_drive_file_id:
+        description: "Optional Drive FILE ID of shdump.zip with <16 hex>.ctl/.code pairs (not a folder ID)"
+        required: false
+        default: "1bngYyAcPYF71pBdWdbV7QwIaFU3mSGzR"
+      nxnative_ref:
+        description: "No-BC fork commit used for the build"
+        required: true
+        default: "72e83427e6c587d918332691c98e7e1f9df65bc4"
 
 jobs:
   build:
-    runs-on: xcode-27
-    timeout-minutes: 360
-
+    runs-on: bitrise-runner-SonicX
     steps:
       - name: Check out NXNative No-BC
         uses: actions/checkout@v4
         with:
           repository: mianmuhammadse/nxnative
-          ref: no-bc
+          ref: ${{ inputs.nxnative_ref }}
           path: nxnative
+          fetch-depth: 0
 
-      - name: Check nxnative has a Shadow Generations profile
-        working-directory: nxnative
+      - name: Select largest writable build volume
         run: |
-          set +e
-          echo "=== Game profiles in this nxnative ==="
-          ls dm/games
-          echo "=== Profiles mentioning Forces ==="
-          grep -rIl -i "shadow" dm/games docs 2>/dev/null | head -20
-          exit 0
+          set -euo pipefail
+          CANDIDATES="${NX_VOLUME_CANDIDATES:-$RUNNER_TEMP $GITHUB_WORKSPACE /Users/runner/work /private/tmp /tmp /Volumes/Data /Volumes/SSD /mnt/data}"
+          BEST=""
+          BEST_KB=0
+          for base in $CANDIDATES; do
+            [ -n "$base" ] || continue
+            probe="$base/.inazuma-vr-space"
+            mkdir -p "$probe" 2>/dev/null || continue
+            [ -w "$probe" ] || continue
+            kb=$(df -k "$probe" | awk 'END {print $4}')
+            case "$kb" in ''|*[!0-9]*) continue ;; esac
+            echo "$kb KB available: $base"
+            if [ "$kb" -gt "$BEST_KB" ]; then BEST="$base"; BEST_KB="$kb"; fi
+          done
+          [ -n "$BEST" ] || { echo "::error::No writable build volume was found"; exit 1; }
+          WORK="$BEST/inazuma-vr-runner"
+          mkdir -p "$WORK/tmp" "$WORK/homebrew-cache"
+          echo "NX_WORK=$WORK" >> "$GITHUB_ENV"
+          echo "TMPDIR=$WORK/tmp" >> "$GITHUB_ENV"
+          echo "HOMEBREW_CACHE=$WORK/homebrew-cache" >> "$GITHUB_ENV"
+          echo "Selected $WORK ($BEST_KB KB currently available)"
+          df -h "$WORK"
 
-      - name: Check available disk space
-        run: df -h /
+      - name: Free stale builds and unnecessary runner caches
+        run: |
+          set -euo pipefail
+          rm -rf "$NX_WORK"/inazuma-vr/*_build "$NX_WORK"/inazuma-vr/.decompress || true
+          rm -f "$NX_WORK"/INAZUMA11VR.ipa "$NX_WORK"/inazuma-vr/*.partial || true
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData"/* 2>/dev/null || true
+          rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/org.python.python" 2>/dev/null || true
+          brew cleanup --prune=all 2>/dev/null || true
+          FREE_KB=$(df -k "$NX_WORK" | awk 'END {print $4}')
+          if [ "$FREE_KB" -lt 31457280 ]; then
+            echo "Below 30 GB: removing unused hosted tool caches and simulator runtimes"
+            rm -rf /opt/hostedtoolcache /Users/runner/hostedtoolcache /usr/local/lib/android 2>/dev/null || true
+            rm -rf "$HOME/Library/Developer/CoreSimulator/Profiles/Runtimes"/* 2>/dev/null || true
+          fi
+          df -h / "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "$NX_WORK" || true
+
+      - name: Check available disk space and install Metal toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          brew cleanup --prune=all 2>/dev/null || true
+          df -h "$NX_WORK"
 
       - name: Install build dependencies
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app
-          xcodebuild -version
-          xcodebuild -downloadComponent MetalToolchain
-          brew update
+          set -euo pipefail
           brew install python@3.12 xcodegen zstd glslang
-          echo "$(brew --prefix python@3.12)/bin" >> "$GITHUB_PATH"
-
-      - name: Free up disk space
-        run: |
-          set +e
-          echo "=== Before cleanup ==="
-          df -h /
-          for x in /Applications/Xcode*.app; do
-            if [ "$x" != "/Applications/Xcode_27.2.app" ]; then
-              echo "Removing $x"
-              sudo rm -rf "$x"
-            fi
-          done
-          xcrun simctl runtime delete all
-          xcrun simctl delete all
-          sudo rm -rf "$HOME/Library/Developer/CoreSimulator"
-          sudo rm -rf "$HOME/Library/Android"
-          sudo rm -rf "$HOME/.dotnet" /usr/local/share/dotnet
-          sudo rm -rf "$HOME/hostedtoolcache"
-          sudo rm -rf "$HOME/Library/Caches"/*
-          brew cleanup -s
-          rm -rf "$(brew --cache)"
-          echo "=== After cleanup ==="
-          df -h /
-          exit 0
 
       - name: Install Python dependencies
         run: |
-          python3.12 -m venv "$RUNNER_TEMP/nx-venv"
-          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+          set -euo pipefail
+          PY312="$(brew --prefix python@3.12)/bin/python3.12"
+          "$PY312" -m venv "$NX_WORK/nx-venv"
+          "$NX_WORK/nx-venv/bin/python" -m pip install --no-cache-dir --upgrade pip
+          "$NX_WORK/nx-venv/bin/python" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd
 
-      - name: Download base, update, DLCs and keys
+      - name: Download game from Google Drive and write keys
         env:
-          BASE_URL: ${{ secrets.SHADOW_GENS_BASE_NSP_URL }}
-          UPDATE_URL: ${{ secrets.SHADOW_GENS_UPDATE_NSP_URL }}
-          DLC_FOLDER_URL: ${{ secrets.SHADOW_GENS_DLC_FOLDER_URL }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ inputs.drive_folder_id }}
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          GAME_DIR="$RUNNER_TEMP/sonic_shadow_gens"
-          DLC_DIR="$RUNNER_TEMP/sonic_shadow_gens-dlc-download"
-          mkdir -p "$GAME_DIR" "$DLC_DIR"
-
-          for name in BASE_URL PROD_KEYS; do
-            test -n "${!name}" || { echo "Missing required secret: $name"; exit 1; }
+          GAME_DIR="$NX_WORK/inazuma-vr"
+          mkdir -p "$GAME_DIR"
+          for name in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REFRESH_TOKEN FOLDER_ID PROD_KEYS; do
+            test -n "${!name}" || { echo "Missing required secret or input: $name"; exit 1; }
           done
+          "$NX_WORK/nx-venv/bin/python" - <<'PY'
+          import hashlib, json, os, time, urllib.parse, urllib.request
+          from pathlib import Path
 
-          "$RUNNER_TEMP/nx-venv/bin/gdown" "$BASE_URL" -O "$GAME_DIR/Sonic_Shadow_Generations_Base.nsp"
+          folder = os.environ['FOLDER_ID'].strip()
+          dest = Path(os.environ['NX_WORK']) / 'inazuma-vr'
+          cached = {}
 
-          EXPECTED_TOTAL=1
-          if [ -n "$UPDATE_URL" ]; then
-            "$RUNNER_TEMP/nx-venv/bin/gdown" "$UPDATE_URL" -O "$GAME_DIR/Sonic_Shadow_Generations_Update.nsp"
-            test -s "$GAME_DIR/Sonic_Shadow_Generations_Update.nsp"
-            EXPECTED_TOTAL=2
-          else
-            echo "No update URL provided, building base game only."
-          fi
+          def token():
+              if cached and time.time() - cached['time'] < 2400:
+                  return cached['value']
+              body = urllib.parse.urlencode({
+                  'client_id': os.environ['GOOGLE_CLIENT_ID'].strip(),
+                  'client_secret': os.environ['GOOGLE_CLIENT_SECRET'].strip(),
+                  'refresh_token': os.environ['GOOGLE_REFRESH_TOKEN'].strip(),
+                  'grant_type': 'refresh_token',
+              }).encode()
+              try:
+                  with urllib.request.urlopen('https://oauth2.googleapis.com/token', data=body, timeout=120) as r:
+                      cached.update(value=json.load(r)['access_token'], time=time.time())
+              except urllib.error.HTTPError as e:
+                  try:
+                      detail = e.read().decode('utf-8', 'replace')[:500]
+                  except Exception:
+                      detail = '<unreadable body>'
+                  raise SystemExit(f'OAuth token refresh failed: HTTP {e.code}: {detail}')
+              return cached['value']
 
-          if [ -n "$DLC_FOLDER_URL" ]; then
-            "$RUNNER_TEMP/nx-venv/bin/gdown" --folder "$DLC_FOLDER_URL" -O "$DLC_DIR"
-            DLC_COUNT="$(find "$DLC_DIR" -type f -iname '*01005EA01C0F*.nsp' | wc -l | tr -d ' ')"
-            echo "Skipping DLC files that belong to other games:"; find "$DLC_DIR" -type f -iname '*.nsp' ! -iname '*01005EA01C0F*' || true
-            echo "Shadow DLC NSP files found: $DLC_COUNT"
-            test "$DLC_COUNT" -gt 0 || { echo "DLC folder link given but no .nsp files found in it."; exit 1; }
-            find "$DLC_DIR" -type f -iname '*01005EA01C0F*.nsp' -exec cp {} "$GAME_DIR/" \;
-            EXPECTED_TOTAL=$((EXPECTED_TOTAL + DLC_COUNT))
-          else
-            echo "No DLC folder link provided, building without DLC."
-          fi
+          def api(url):
+              return urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token()})
 
-          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/prod.keys"
-          TOTAL_COUNT="$(find "$GAME_DIR" -maxdepth 1 -type f -iname '*.nsp' | wc -l | tr -d ' ')"
-          echo "Total NSP files prepared: $TOTAL_COUNT"
-          test "$TOTAL_COUNT" = "$EXPECTED_TOTAL"
-          test -s "$GAME_DIR/Sonic_Shadow_Generations_Base.nsp"
-          test -s "$RUNNER_TEMP/prod.keys"
+          files = []
+          page = ''
+          while True:
+              query = urllib.parse.urlencode({
+                  'q': f"'{folder}' in parents and trashed=false",
+                  'fields': 'nextPageToken,files(id,name,size,md5Checksum,mimeType)',
+                  'pageSize': 1000,
+                  'pageToken': page,
+                  'supportsAllDrives': 'true',
+                  'includeItemsFromAllDrives': 'true',
+              })
+              with urllib.request.urlopen(api('https://www.googleapis.com/drive/v3/files?' + query), timeout=120) as r:
+                  data = json.load(r)
+              files.extend(f for f in data.get('files', []) if Path(f['name']).suffix.lower() in ('.nsp', '.xci', '.nsz', '.xcz'))
+              page = data.get('nextPageToken', '')
+              if not page:
+                  break
+          if not files:
+              raise SystemExit('No NSP/XCI/NSZ/XCZ game files were found in the selected Drive folder')
+          names = [f['name'] for f in files]
+          if len(names) != len(set(names)):
+              raise SystemExit('Duplicate filenames in Drive would overwrite one another; rename them first')
+
+          for f in files:
+              target = dest / Path(f['name']).name
+              partial = target.with_name(target.name + '.partial')
+              expected = int(f.get('size') or 0)
+              fingerprint = f.get('md5Checksum') or f'{f["id"]}:{expected}'
+              marker = target.with_name(target.name + '.source')
+              converted = target.with_suffix('.nsp' if target.suffix.lower() == '.nsz' else '.xci')
+              if (target.suffix.lower() in ('.nsz', '.xcz') and converted.is_file() and converted.stat().st_size > 0
+                      and marker.is_file() and marker.read_text().strip() == fingerprint):
+                  print(f'Using previously decompressed and verified package: {converted.name}', flush=True)
+                  continue
+              if target.is_file() and target.stat().st_size == expected:
+                  marker.write_text(fingerprint + '\n')
+                  print(f'Already complete: {target.name} ({expected} bytes)', flush=True)
+                  continue
+              error = None
+              for attempt in range(1, 5):
+                  try:
+                      url = 'https://www.googleapis.com/drive/v3/files/' + urllib.parse.quote(f['id'], safe='') + '?alt=media&supportsAllDrives=true'
+                      md5 = hashlib.md5()
+                      size = 0
+                      with urllib.request.urlopen(api(url), timeout=300) as r, open(partial, 'wb') as out:
+                          while True:
+                              chunk = r.read(8 * 1024 * 1024)
+                              if not chunk:
+                                  break
+                              out.write(chunk)
+                              md5.update(chunk)
+                              size += len(chunk)
+                      if expected and size != expected:
+                          raise IOError(f'incomplete download: {size} of {expected} bytes')
+                      if f.get('md5Checksum') and md5.hexdigest().lower() != f['md5Checksum'].lower():
+                          raise IOError('MD5 mismatch')
+                      partial.replace(target)
+                      marker.write_text(fingerprint + '\n')
+                      print(f'Downloaded and verified: {target.name} ({size} bytes)', flush=True)
+                      break
+                  except Exception as e:
+                      error = e
+                      print(f"Attempt {attempt} failed for {f['name']}: {e}", flush=True)
+                      try: partial.unlink()
+                      except FileNotFoundError: pass
+                      if attempt < 4: time.sleep(5 * attempt)
+              else:
+                  raise SystemExit(f"Download failed for {f['name']}: {error}")
+          print(f'Total game files prepared: {len(files)}')
+          PY
+          printf '%s' "$PROD_KEYS" > "$NX_WORK/prod.keys"
+          chmod 600 "$NX_WORK/prod.keys"
+          test -s "$NX_WORK/prod.keys"
           ls -lh "$GAME_DIR"
           df -h /
 
-      - name: Build unsigned Shadow Generations IPA
+      - name: Download optional on-device NVN shader capture
+        if: inputs.shader_capture_drive_file_id != ''
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          SHADER_CAPTURE_FILE_ID: ${{ inputs.shader_capture_drive_file_id }}
+        run: |
+          set -euo pipefail
+          "$NX_WORK/nx-venv/bin/python" - <<'PY'
+          import hashlib, json, os, re, shutil, urllib.error, urllib.parse, urllib.request, zipfile
+          from pathlib import Path, PurePosixPath
+          root = Path(os.environ['NX_WORK'])
+          file_id = os.environ['SHADER_CAPTURE_FILE_ID'].strip()
+          body = urllib.parse.urlencode({
+              'client_id': os.environ['GOOGLE_CLIENT_ID'].strip(),
+              'client_secret': os.environ['GOOGLE_CLIENT_SECRET'].strip(),
+              'refresh_token': os.environ['GOOGLE_REFRESH_TOKEN'].strip(),
+              'grant_type': 'refresh_token'}).encode()
+          try:
+              with urllib.request.urlopen('https://oauth2.googleapis.com/token', data=body, timeout=120) as r:
+                  access = json.load(r)['access_token']
+          except urllib.error.HTTPError as e:
+              detail = e.read().decode('utf-8', 'replace')[:500]
+              raise SystemExit(f'OAuth token refresh failed: HTTP {e.code}: {detail}')
+          def drive(media=False):
+              suffix = '?alt=media&supportsAllDrives=true' if media else '?fields=id,name,size,md5Checksum&supportsAllDrives=true'
+              request = urllib.request.Request('https://www.googleapis.com/drive/v3/files/' + urllib.parse.quote(file_id, safe='') + suffix,
+                                               headers={'Authorization': 'Bearer ' + access})
+              return urllib.request.urlopen(request, timeout=300)
+          with drive() as r: meta = json.load(r)
+          archive = root / 'shader-capture.zip'
+          partial = root / 'shader-capture.zip.partial'
+          expected = int(meta.get('size') or 0)
+          md5 = hashlib.md5()
+          size = 0
+          with drive(True) as r, open(partial, 'wb') as out:
+              while True:
+                  chunk = r.read(8 * 1024 * 1024)
+                  if not chunk: break
+                  out.write(chunk); md5.update(chunk); size += len(chunk)
+          if expected and size != expected:
+              raise SystemExit(f'Incomplete shader capture: {size} of {expected} bytes')
+          if meta.get('md5Checksum') and md5.hexdigest().lower() != meta['md5Checksum'].lower():
+              raise SystemExit('Shader capture Drive MD5 mismatch')
+          partial.replace(archive)
+          if size > 512 * 1024 * 1024:
+              raise SystemExit('Shader capture ZIP exceeds the 512 MiB limit')
+          extracted = {}
+          with zipfile.ZipFile(archive) as z:
+              for info in z.infolist():
+                  if info.is_dir(): continue
+                  path = PurePosixPath(info.filename)
+                  if path.is_absolute() or '..' in path.parts or '__MACOSX' in path.parts:
+                      raise SystemExit(f'Unsafe path in shader capture: {info.filename}')
+                  name = path.name
+                  if name == '.DS_Store': continue
+                  if not re.fullmatch(r'[0-9a-f]{16}\.(ctl|code)', name):
+                      raise SystemExit(f'Unexpected file in shader capture: {info.filename}')
+                  if name in extracted:
+                      raise SystemExit(f'Duplicate shader capture filename: {name}')
+                  if info.flag_bits & 1:
+                      raise SystemExit('Encrypted shader capture entries are not supported')
+                  if info.file_size > 16 * 1024 * 1024:
+                      raise SystemExit(f'Shader capture entry is too large: {name}')
+                  extracted[name] = z.read(info)
+          if sum(map(len, extracted.values())) > 512 * 1024 * 1024:
+              raise SystemExit('Expanded shader capture exceeds the 512 MiB limit')
+          ctls = {n[:-4] for n in extracted if n.endswith('.ctl')}
+          codes = {n[:-5] for n in extracted if n.endswith('.code')}
+          if not ctls or ctls != codes:
+              raise SystemExit(f'Capture needs complete .ctl/.code pairs: {len(ctls)} ctl, {len(codes)} code')
+          for key in sorted(ctls):
+              ctl, code = extracted[key + '.ctl'], extracted[key + '.code']
+              if not ctl or not code:
+                  raise SystemExit(f'Empty shader capture pair: {key}')
+              if hashlib.sha256(ctl[:0x880] + code).hexdigest()[:16] != key:
+                  raise SystemExit(f'Shader capture content key mismatch: {key}')
+          dest = root / 'shader-capture'
+          shutil.rmtree(dest, ignore_errors=True)
+          dest.mkdir(parents=True)
+          for name, data in extracted.items(): (dest / name).write_bytes(data)
+          (root / 'shader-capture-count.txt').write_text(f'{len(ctls)} NVN shader pairs\n')
+          print(f'Validated {len(ctls)} on-device NVN shader pairs from {meta.get("name", archive.name)}')
+          PY
+
+      - name: Decompress NSZ/XCZ and remove duplicate archives
+        run: |
+          set -euo pipefail
+          "$NX_WORK/nx-venv/bin/python" - <<'PY'
+          import os, shutil, subprocess, sys
+          from pathlib import Path
+          root = Path(os.environ['NX_WORK'])
+          dest = root / 'inazuma-vr'
+          sources = sorted(p for p in dest.iterdir() if p.suffix.lower() in ('.nsz', '.xcz'))
+          if not sources:
+              print('No compressed archives need conversion')
+          for src in sources:
+              ext = '.nsp' if src.suffix.lower() == '.nsz' else '.xci'
+              work = dest / '.decompress' / src.stem
+              out = work / 'out'
+              out.mkdir(parents=True, exist_ok=True)
+              (work / 'keys.txt').symlink_to(root / 'prod.keys')
+              actual = src
+              if src.suffix != src.suffix.lower():
+                  links = work / 'source'
+                  links.mkdir()
+                  actual = links / (src.stem + src.suffix.lower())
+                  os.link(src, actual)
+              log = dest / f'decompress-{src.stem}.log'
+              code = "import sys; sys.argv[0] = 'nsz'; from nsz import main; main()"
+              try:
+                  with log.open('w') as output:
+                      subprocess.run([sys.executable, '-c', code, '-D', '-o', str(out), str(actual)],
+                                     cwd=work, stdout=output, stderr=subprocess.STDOUT, check=True)
+                  made = out / (src.stem + ext)
+                  if not made.is_file() or made.stat().st_size == 0:
+                      raise RuntimeError(f'nsz exited successfully but did not make {made.name}')
+                  final = dest / made.name
+                  made.replace(final)
+                  src.unlink()  # only after a complete decompressed package exists
+                  print(f'Replaced {src.name} with {final.name} ({final.stat().st_size} bytes)', flush=True)
+              except Exception:
+                  print(f'::error::Decompression failed for {src.name}; the original archive was kept')
+                  if log.is_file():
+                      print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]))
+                  raise
+              finally:
+                  shutil.rmtree(work, ignore_errors=True)
+          PY
+          ls -lh "$NX_WORK/inazuma-vr"
+          df -h "$NX_WORK"
+
+      - name: Add raw on-device NVN shader import support
         working-directory: nxnative
         run: |
           set -euo pipefail
-          printf 'DM_NO_BC_ASTC=all\nDM_NVN_ROP_ROUND=1\nDM_PSO_PREBUILD=1\nDM_NVN_SHDUMP=shdump\n' > "$RUNNER_TEMP/shadow.env"
-          cat "$RUNNER_TEMP/shadow.env"
-          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/sonic_shadow_gens" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal --title-id 01005EA01C0FC000 --env-file "$RUNNER_TEMP/shadow.env" -o "$RUNNER_TEMP/Sonic-Shadow-Generations.ipa"
+          "$NX_WORK/nx-venv/bin/python" - <<'PY'
+          from pathlib import Path
 
-      - name: Report build results
-        if: always()
-        run: |
-          set +e +o pipefail
-          GAME_DIR="$RUNNER_TEMP/sonic_shadow_gens"
-          IPA="$RUNNER_TEMP/Sonic-Shadow-Generations.ipa"
-          echo "=== Disk space now ==="
-          df -h /
-          echo "=== Input NSP sizes ==="
-          ls -lh "$GAME_DIR"/*.nsp
-          echo "=== Output IPA ==="
-          ls -lh "$IPA" || echo "No IPA produced"
-          echo "=== Biggest folders in the build directory ==="
-          du -sh "$GAME_DIR"/* 2>/dev/null | sort -h | tail -10
-          echo "=== Shader, texture, error and failure lines in build logs ==="
-          find "$GAME_DIR" -path '*_build/logs/*' -type f -exec grep -iHE 'shader.*(fail|error)|texture.*(fail|error|unsupported)|error:|failed|skipped|unreadable' {} + | head -150
-          exit 0
 
-      - name: Upload unsigned IPA and build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sonic-shadow-generations-unsigned-ipa
-          path: |
-            ${{ runner.temp }}/Sonic-Shadow-Generations.ipa
-            ${{ runner.temp }}/sonic_shadow_gens/*_build/logs/**
-            ${{ runner.temp }}/sonic_shadow_gens/*_build/profile/**
-          if-no-files-found: warn
-          retention-days: 7
+          def replace(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if new in s:
+                  return
+              if s.count(old) != 1:
+                  raise SystemExit(f'Expected one NVN-play anchor in {path}, found {s.count(old)}: {old[:100]!r}')
+              p.write_text(s.replace(old, new, 1))
 
-      - name: Remove temporary keys
-        if: always()
-        run: rm -f "$RUNNER_TEMP/prod.keys"
+
+          builder = 'scripts/build_ipa_from_nsp.py'
+          splitter = 'dm/gfx/tools/shader_split.py'
+
+          replace(builder,
+                  "GLSLC_PLAY_SOURCE = '/glslc_play/'",
+                  "GLSLC_PLAY_SOURCE = '/glslc_play/'\nNVN_PLAY_SOURCE = '/nvn_play/'")
+          replace(builder, "prefixes = ('/aoc/', GLSLC_PLAY_SOURCE)",
+                  "prefixes = ('/aoc/', GLSLC_PLAY_SOURCE, NVN_PLAY_SOURCE)")
+          replace(builder,
+                  'def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, dlc_roms=(), derive_dlc=None, derive_compute=None, glslc_play=(), write_tables=None):',
+                  'def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, oodle=None, dlc_roms=(), derive_dlc=None, derive_compute=None, glslc_play=(), nvn_play=(), write_tables=Non
