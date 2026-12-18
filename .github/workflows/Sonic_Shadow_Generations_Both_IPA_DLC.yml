@@ -103,10 +103,11 @@ jobs:
 
           if [ -n "$DLC_FOLDER_URL" ]; then
             "$RUNNER_TEMP/nx-venv/bin/gdown" --folder "$DLC_FOLDER_URL" -O "$DLC_DIR"
-            DLC_COUNT="$(find "$DLC_DIR" -type f -iname '*.nsp' | wc -l | tr -d ' ')"
-            echo "DLC NSP files found: $DLC_COUNT"
+            DLC_COUNT="$(find "$DLC_DIR" -type f -iname '*01005EA01C0F*.nsp' | wc -l | tr -d ' ')"
+            echo "Skipping DLC files that belong to other games:"; find "$DLC_DIR" -type f -iname '*.nsp' ! -iname '*01005EA01C0F*' || true
+            echo "Shadow DLC NSP files found: $DLC_COUNT"
             test "$DLC_COUNT" -gt 0 || { echo "DLC folder link given but no .nsp files found in it."; exit 1; }
-            find "$DLC_DIR" -type f -iname '*.nsp' -exec cp {} "$GAME_DIR/" \;
+            find "$DLC_DIR" -type f -iname '*01005EA01C0F*.nsp' -exec cp {} "$GAME_DIR/" \;
             EXPECTED_TOTAL=$((EXPECTED_TOTAL + DLC_COUNT))
           else
             echo "No DLC folder link provided, building without DLC."
@@ -127,7 +128,7 @@ jobs:
           set -euo pipefail
           printf 'DM_NO_BC_ASTC=all\nDM_NVN_ROP_ROUND=1\nDM_PSO_PREBUILD=1\nDM_NVN_SHDUMP=shdump\n' > "$RUNNER_TEMP/shadow.env"
           cat "$RUNNER_TEMP/shadow.env"
-          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/sonic_shadow_gens" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal --env-file "$RUNNER_TEMP/shadow.env" -o "$RUNNER_TEMP/Sonic-Shadow-Generations.ipa"
+          "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/sonic_shadow_gens" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal --title-id 01005EA01C0FC000 --env-file "$RUNNER_TEMP/shadow.env" -o "$RUNNER_TEMP/Sonic-Shadow-Generations.ipa"
 
       - name: Report build results
         if: always()
